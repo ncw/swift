@@ -14,9 +14,13 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"mime"
@@ -1000,18 +1004,35 @@ func (s *SwiftServer) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		s.RUnlock()
 
-		get_hmac := func(method string) string {
-			mac := hmac.New(sha1.New, []byte(secretKey))
-			body := fmt.Sprintf("%s\n%s\n%s", method, expires, req.URL.Path)
-			mac.Write([]byte(body))
-			return hex.EncodeToString(mac.Sum(nil))
+		validSig := func(method string) bool {
+			var newHash func() hash.Hash
+			encode := hex.EncodeToString
+
+			switch {
+			case strings.HasPrefix(signature, "sha512:"):
+				newHash = sha512.New
+				encode = func(b []byte) string {
+					return "sha512:" + base64.RawURLEncoding.EncodeToString(b)
+				}
+			case len(signature) == 64:
+				newHash = sha256.New
+			case len(signature) == 40:
+				newHash = sha1.New
+			default:
+				return false
+			}
+
+			mac := hmac.New(newHash, []byte(secretKey))
+			fmt.Fprintf(mac, "%s\n%s\n%s", method, expires, req.URL.Path)
+
+			return hmac.Equal([]byte(signature), []byte(encode(mac.Sum(nil))))
 		}
 
 		if req.Method == "HEAD" {
-			if signature != get_hmac("GET") && signature != get_hmac("POST") && signature != get_hmac("PUT") {
+			if !validSig("GET") && !validSig("POST") && !validSig("PUT") {
 				panic(notAuthorized())
 			}
-		} else if signature != get_hmac(req.Method) {
+		} else if !validSig(req.Method) {
 			panic(notAuthorized())
 		}
 	} else {
