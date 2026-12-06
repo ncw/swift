@@ -2152,66 +2152,24 @@ func TestObjectDifficultName(t *testing.T) {
 }
 
 func TestTempUrl(t *testing.T) {
-	ctx := context.Background()
-	c, rollback := makeConnectionWithContainer(t)
-	defer rollback()
-	err := c.ObjectPutBytes(ctx, CONTAINER, OBJECT, []byte(CONTENTS), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		err = c.ObjectDelete(ctx, CONTAINER, OBJECT)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}()
-
-	m := swift.Metadata{}
-	m["temp-url-key"] = SECRET_KEY
-	err = c.AccountUpdate(ctx, m.AccountHeaders())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	expiresTime := time.Now().Add(20 * time.Minute)
-	tempUrl := c.ObjectTempUrl(CONTAINER, OBJECT, SECRET_KEY, "GET", expiresTime)
-	resp, err := http.Get(tempUrl)
-	if err != nil {
-		t.Fatal("Failed to retrieve file from temporary url")
-	}
-	defer func() {
-		err := resp.Body.Close()
-		if err != nil {
-			t.Error("Close failed", err)
-		}
-	}()
-	if resp.StatusCode == 401 {
-		t.Log("Server doesn't support tempurl")
-	} else if resp.StatusCode != 200 {
-		t.Fatal("HTTP Error retrieving file from temporary url", resp.StatusCode)
-	} else {
-		var content []byte
-		if content, err = io.ReadAll(resp.Body); err != nil || string(content) != CONTENTS {
-			t.Error("Bad content", err)
-		}
-
-		resp, err = http.Post(tempUrl, "image/jpeg", bytes.NewReader([]byte(CONTENTS)))
-		if err != nil {
-			t.Fatal("Failed to retrieve file from temporary url")
-		}
-		defer func() {
-			err := resp.Body.Close()
-			if err != nil {
-				t.Error("Close failed", err)
-			}
-		}()
-		if resp.StatusCode != 401 {
-			t.Fatal("Expecting server to forbid access to object")
-		}
+	for _, test := range []struct {
+		name    string
+		tempUrl func(c *swift.Connection, container, objectName, secretKey, method string, expires time.Time) string
+	}{
+		{"sha1", (*swift.Connection).ObjectTempUrl},
+		{"sha256", (*swift.Connection).ObjectTempUrlSha256},
+		{"sha512", (*swift.Connection).ObjectTempUrlSha512},
+	} {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			testTempUrl(t, test.tempUrl)
+		})
 	}
 }
 
-func TestTempUrlSha256(t *testing.T) {
+// testTempUrl checks that a temporary URL made by tempUrlFn allows a GET of
+// the object and forbids a POST to it.
+func testTempUrl(t *testing.T, tempUrlFn func(c *swift.Connection, container, objectName, secretKey, method string, expires time.Time) string) {
 	ctx := context.Background()
 	c, rollback := makeConnectionWithContainer(t)
 	defer rollback()
@@ -2234,8 +2192,7 @@ func TestTempUrlSha256(t *testing.T) {
 	}
 
 	expiresTime := time.Now().Add(20 * time.Minute)
-	tempUrl := c.ObjectTempUrlSha256(CONTAINER, OBJECT, SECRET_KEY, "GET", expiresTime)
-
+	tempUrl := tempUrlFn(c, CONTAINER, OBJECT, SECRET_KEY, "GET", expiresTime)
 	resp, err := http.Get(tempUrl)
 	if err != nil {
 		t.Fatal("Failed to retrieve file from temporary url")
@@ -2246,70 +2203,10 @@ func TestTempUrlSha256(t *testing.T) {
 			t.Error("Close failed", err)
 		}
 	}()
-
 	if resp.StatusCode == 401 {
-		t.Log("Server doesn't support tempurl")
-	} else if resp.StatusCode != 200 {
-		t.Fatal("HTTP Error retrieving file from temporary url", resp.StatusCode)
-	} else {
-		var content []byte
-		if content, err = io.ReadAll(resp.Body); err != nil || string(content) != CONTENTS {
-			t.Error("Bad content", err)
+		if srv != nil {
+			t.Fatal("swifttest rejected the temp URL signature")
 		}
-
-		resp, err = http.Post(tempUrl, "image/jpeg", bytes.NewReader([]byte(CONTENTS)))
-		if err != nil {
-			t.Fatal("Failed to retrieve file from temporary url")
-		}
-		defer func() {
-			err := resp.Body.Close()
-			if err != nil {
-				t.Error("Close failed", err)
-			}
-		}()
-		if resp.StatusCode != 401 {
-			t.Fatal("Expecting server to forbid access to object")
-		}
-	}
-}
-
-func TestTempUrlSha512(t *testing.T) {
-	ctx := context.Background()
-	c, rollback := makeConnectionWithContainer(t)
-	defer rollback()
-	err := c.ObjectPutBytes(ctx, CONTAINER, OBJECT, []byte(CONTENTS), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		err = c.ObjectDelete(ctx, CONTAINER, OBJECT)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}()
-
-	m := swift.Metadata{}
-	m["temp-url-key"] = SECRET_KEY
-	err = c.AccountUpdate(ctx, m.AccountHeaders())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	expiresTime := time.Now().Add(20 * time.Minute)
-	tempUrl := c.ObjectTempUrlSha256(CONTAINER, OBJECT, SECRET_KEY, "GET", expiresTime)
-
-	resp, err := http.Get(tempUrl)
-	if err != nil {
-		t.Fatal("Failed to retrieve file from temporary url")
-	}
-	defer func() {
-		err := resp.Body.Close()
-		if err != nil {
-			t.Error("Close failed", err)
-		}
-	}()
-
-	if resp.StatusCode == 401 {
 		t.Log("Server doesn't support tempurl")
 	} else if resp.StatusCode != 200 {
 		t.Fatal("HTTP Error retrieving file from temporary url", resp.StatusCode)
