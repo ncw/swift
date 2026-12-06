@@ -1985,9 +1985,12 @@ func (c *Connection) ObjectDelete(ctx context.Context, container string, objectN
 //
 // The cluster must support the sha1 digest.
 func (c *Connection) ObjectTempUrl(container string, objectName string, secretKey string, method string, expires time.Time) string {
-	sig := c.objectTempUrlSignature(container, objectName, secretKey, method, expires, sha1.New)
-	s := hex.EncodeToString(sig)
+	sig, err := c.objectTempUrlSignature(container, objectName, secretKey, method, expires, sha1.New)
+	if err != nil {
+		return ""
+	}
 
+	s := hex.EncodeToString(sig)
 	return fmt.Sprintf("%s/%s/%s?temp_url_sig=%s&temp_url_expires=%d", c.StorageUrl, container, objectName, s, expires.Unix())
 }
 
@@ -1995,9 +1998,12 @@ func (c *Connection) ObjectTempUrl(container string, objectName string, secretKe
 //
 // The cluster must support the sha256 digest.
 func (c *Connection) ObjectTempUrlSha256(container string, objectName string, secretKey string, method string, expires time.Time) string {
-	sig := c.objectTempUrlSignature(container, objectName, secretKey, method, expires, sha256.New)
-	s := hex.EncodeToString(sig)
+	sig, err := c.objectTempUrlSignature(container, objectName, secretKey, method, expires, sha256.New)
+	if err != nil {
+		return ""
+	}
 
+	s := hex.EncodeToString(sig)
 	return fmt.Sprintf("%s/%s/%s?temp_url_sig=%s&temp_url_expires=%d", c.StorageUrl, container, objectName, s, expires.Unix())
 }
 
@@ -2005,27 +2011,31 @@ func (c *Connection) ObjectTempUrlSha256(container string, objectName string, se
 //
 // The cluster must support the sha512 digest.
 func (c *Connection) ObjectTempUrlSha512(container string, objectName string, secretKey string, method string, expires time.Time) string {
-	sig := c.objectTempUrlSignature(container, objectName, secretKey, method, expires, sha512.New)
+	sig, err := c.objectTempUrlSignature(container, objectName, secretKey, method, expires, sha512.New)
+	if err != nil {
+		return ""
+	}
+
 	// The sha512 digest must be encoded using base64.
 	s := base64.RawURLEncoding.EncodeToString(sig)
-
 	return fmt.Sprintf("%s/%s/%s?temp_url_sig=sha512:%s&temp_url_expires=%d", c.StorageUrl, container, objectName, s, expires.Unix())
 }
 
-// objectTempUrlSignature returns a signature for an object using the provided hash function.
-func (c *Connection) objectTempUrlSignature(container string, objectName string, secretKey string, method string, expires time.Time, hash func() hash.Hash) []byte {
+// objectTempUrlSignature returns a signature for an object using the provided hash function or an error if the
+// connection is unauthenticated.
+func (c *Connection) objectTempUrlSignature(container string, objectName string, secretKey string, method string, expires time.Time, hash func() hash.Hash) ([]byte, error) {
 	c.authLock.Lock()
 	storageUrl := c.StorageUrl
 	c.authLock.Unlock()
 	if storageUrl == "" {
-		return []byte{} // Cannot do better without changing the interface
+		return nil, newError(0, "No storage URL")
 	}
 
 	mac := hmac.New(hash, []byte(secretKey))
 	prefix, _ := url.Parse(storageUrl)
 	body := fmt.Sprintf("%s\n%d\n%s/%s/%s", method, expires.Unix(), prefix.Path, container, objectName)
 	mac.Write([]byte(body))
-	return mac.Sum(nil)
+	return mac.Sum(nil), nil
 }
 
 // parseResponseStatus parses string like "200 OK" and returns Error.
