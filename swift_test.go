@@ -2152,6 +2152,24 @@ func TestObjectDifficultName(t *testing.T) {
 }
 
 func TestTempUrl(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		tempUrl func(c *swift.Connection, container, objectName, secretKey, method string, expires time.Time) string
+	}{
+		{"sha1", (*swift.Connection).ObjectTempUrl},
+		{"sha256", (*swift.Connection).ObjectTempUrlSha256},
+		{"sha512", (*swift.Connection).ObjectTempUrlSha512},
+	} {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			testTempUrl(t, test.tempUrl)
+		})
+	}
+}
+
+// testTempUrl checks that a temporary URL made by tempUrlFn allows a GET of
+// the object and forbids a POST to it.
+func testTempUrl(t *testing.T, tempUrlFn func(c *swift.Connection, container, objectName, secretKey, method string, expires time.Time) string) {
 	ctx := context.Background()
 	c, rollback := makeConnectionWithContainer(t)
 	defer rollback()
@@ -2174,7 +2192,7 @@ func TestTempUrl(t *testing.T) {
 	}
 
 	expiresTime := time.Now().Add(20 * time.Minute)
-	tempUrl := c.ObjectTempUrl(CONTAINER, OBJECT, SECRET_KEY, "GET", expiresTime)
+	tempUrl := tempUrlFn(c, CONTAINER, OBJECT, SECRET_KEY, "GET", expiresTime)
 	resp, err := http.Get(tempUrl)
 	if err != nil {
 		t.Fatal("Failed to retrieve file from temporary url")
@@ -2186,6 +2204,9 @@ func TestTempUrl(t *testing.T) {
 		}
 	}()
 	if resp.StatusCode == 401 {
+		if srv != nil {
+			t.Fatal("swifttest rejected the temp URL signature")
+		}
 		t.Log("Server doesn't support tempurl")
 	} else if resp.StatusCode != 200 {
 		t.Fatal("HTTP Error retrieving file from temporary url", resp.StatusCode)
