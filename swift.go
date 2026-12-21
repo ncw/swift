@@ -1711,31 +1711,59 @@ func (c *Connection) ObjectPutString(ctx context.Context, container string, obje
 
 // ObjectOpenFile represents a swift object open for reading
 type ObjectOpenFile struct {
-	connection *Connection    // stored copy of Connection used in Open
-	container  string         // stored copy of container used in Open
-	objectName string         // stored copy of objectName used in Open
-	headers    Headers        // stored copy of headers used in Open
-	resp       *http.Response // http connection
-	body       io.Reader      // read data from this
-	checkHash  bool           // true if checking MD5
-	hash       hash.Hash      // currently accumulating MD5
-	bytes      int64          // number of bytes read on this connection
-	eof        bool           // whether we have read end of file
-	pos        int64          // current position when reading
-	lengthOk   bool           // whether length is valid
-	length     int64          // length of the object if read
-	seeked     bool           // whether we have seeked this file or not
-	overSeeked bool           // set if we have seeked to the end or beyond
+	ctx        context.Context // context used to open and reopen the object
+	connection *Connection     // stored copy of Connection used in Open
+	container  string          // stored copy of container used in Open
+	objectName string          // stored copy of objectName used in Open
+	headers    Headers         // stored copy of headers used in Open
+	resp       *http.Response  // http connection
+	body       io.Reader       // read data from this
+	checkHash  bool            // true if checking MD5
+	hash       hash.Hash       // currently accumulating MD5
+	bytes      int64           // number of bytes read on this connection
+	eof        bool            // whether we have read end of file
+	pos        int64           // logical position for the next read
+	bodyPos    int64           // position of the currently open body
+	lengthOk   bool            // whether length is valid
+	length     int64           // length of the object if read
+	seeked     bool            // whether we have seeked this file or not
 }
 
 // Read bytes from the object - see io.Reader
 func (file *ObjectOpenFile) Read(p []byte) (n int, err error) {
-	if file.overSeeked {
-		return 0, io.EOF
+	if file.pos != file.bodyPos {
+		if file.lengthOk && file.pos >= file.length {
+			return 0, io.EOF
+		}
+		if file.headers == nil {
+			file.headers = Headers{}
+		}
+		file.headers["Range"] = fmt.Sprintf("bytes=%d-", file.pos)
+		newFile, _, openErr := file.connection.ObjectOpen(file.ctx, file.container, file.objectName, false, file.headers)
+		if openErr != nil {
+			var swiftErr *Error
+			if !file.lengthOk && errors.As(openErr, &swiftErr) && swiftErr.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+				return 0, io.EOF
+			}
+			return 0, openErr
+		}
+		// Keep the old body usable if reopening fails. Once replaced, it
+		// can no longer contribute to the original checksum.
+		file.seeked = true
+		if closeErr := file.Close(); closeErr != nil {
+			_ = newFile.resp.Body.Close()
+			return 0, closeErr
+		}
+		file.resp = newFile.resp
+		file.body = newFile.body
+		file.bodyPos = file.pos
+		file.checkHash = false
+		file.eof = false
 	}
 	n, err = file.body.Read(p)
 	file.bytes += int64(n)
 	file.pos += int64(n)
+	file.bodyPos += int64(n)
 	if err == io.EOF {
 		file.eof = true
 	}
@@ -1747,13 +1775,15 @@ func (file *ObjectOpenFile) Read(p []byte) (n int, err error) {
 // means relative to the current offset, and 2 means relative to the
 // end. Seek returns the new offset and an Error, if any.
 //
-// Seek uses HTTP Range headers which, if the file pointer is moved,
-// will involve reopening the HTTP connection.
+// Seek only changes the logical position. If the next Read needs a different
+// position from the current body, it reopens with an HTTP Range request using
+// the context passed to ObjectOpen. Errors from reopening are returned by Read.
+// Multiple seeks before a Read cause at most one reopen; seeking back to the
+// body's current position preserves the connection and checksum verification.
 //
-// Seeking relative to the end of a file can set the position at or beyond
-// the end. Reads then return io.EOF until seeking back into the file.
-//
-// Seek(0, 1) will return the current file pointer.
+// All seek modes allow positions at or beyond the end; Read then returns io.EOF.
+// Negative positions and seeking from an unknown end return an error.
+// Seek(0, 1) returns the current logical position.
 func (file *ObjectOpenFile) Seek(ctx context.Context, offset int64, whence int) (newPos int64, err error) {
 	switch whence {
 	case 0: // relative to start
@@ -1765,43 +1795,13 @@ func (file *ObjectOpenFile) Seek(ctx context.Context, offset int64, whence int) 
 			return file.pos, newError(0, "Length of file unknown so can't seek from end")
 		}
 		newPos = file.length + offset
-		if offset >= 0 {
-			file.pos = newPos
-			file.overSeeked = true
-			return
-		}
 	default:
 		panic("Unknown whence in ObjectOpenFile.Seek")
 	}
-	// If at correct position (quite likely), do nothing
-	if newPos == file.pos {
-		return
+	if newPos < 0 {
+		return file.pos, newError(0, "Can't seek to a negative position")
 	}
-	// Close the file...
-	file.seeked = true
-	err = file.Close()
-	if err != nil {
-		return
-	}
-	// ...and re-open with a Range header
-	if file.headers == nil {
-		file.headers = Headers{}
-	}
-	if newPos > 0 {
-		file.headers["Range"] = fmt.Sprintf("bytes=%d-", newPos)
-	} else {
-		delete(file.headers, "Range")
-	}
-	newFile, _, err := file.connection.ObjectOpen(ctx, file.container, file.objectName, false, file.headers)
-	if err != nil {
-		return
-	}
-	// Update the file
-	file.resp = newFile.resp
-	file.body = newFile.body
-	file.checkHash = false
 	file.pos = newPos
-	file.overSeeked = false
 	return
 }
 
@@ -1868,6 +1868,7 @@ func (c *Connection) objectOpenBase(ctx context.Context, container string, objec
 		checkHash = false
 	}
 	file = &ObjectOpenFile{
+		ctx:        ctx,
 		connection: c,
 		container:  container,
 		objectName: objectName,
