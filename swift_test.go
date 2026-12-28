@@ -3264,3 +3264,20 @@ func TestUnAuthenticate(t *testing.T) {
 		t.Fatal("Not authenticated")
 	}
 }
+
+func TestCreateObjectMissingContainer(t *testing.T) {
+	ctx := context.Background()
+	c, rollback := makeConnectionAuth(t)
+	defer rollback()
+
+	out, err := c.ObjectCreate(ctx, CONTAINER+"-missing", OBJECT, false, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); !errors.Is(err, swift.ContainerNotFound) {
+		t.Errorf("ObjectCreate Close returned %v, want ContainerNotFound", err)
+	}
+	if err := c.ObjectPutString(ctx, CONTAINER+"-missing", OBJECT, CONTENTS, ""); !errors.Is(err, swift.ContainerNotFound) {
+		t.Errorf("ObjectPutString returned %v, want ContainerNotFound", err)
+	}
+}

@@ -357,18 +357,23 @@ var (
 		498: RateLimit,
 	}
 
-	// Mappings for object errors
-	objectErrorMap = errorMap{
+	// A PUT creates the object, so a 404 refers to its container.
+	objectErrorMap    = objectErrors(ObjectNotFound)
+	objectPutErrorMap = objectErrors(ContainerNotFound)
+)
+
+func objectErrors(notFound error) errorMap {
+	return errorMap{
 		304: NotModified,
 		400: BadRequest,
 		403: Forbidden,
-		404: ObjectNotFound,
+		404: notFound,
 		413: TooLargeObject,
 		422: ObjectCorrupted,
 		429: TooManyRequests,
 		498: RateLimit,
 	}
-)
+}
 
 // checkClose is used to check the return from Close in a defer
 // statement.
@@ -1603,7 +1608,7 @@ func (c *Connection) ObjectCreate(ctx context.Context, container string, objectN
 			Headers:    extraHeaders,
 			Body:       pipeReader,
 			NoResponse: true,
-			ErrorMap:   objectErrorMap,
+			ErrorMap:   objectPutErrorMap,
 		}
 		file.resp, file.headers, file.err = c.storage(ctx, opts)
 		// Signal finished
@@ -1643,7 +1648,7 @@ func (c *Connection) objectPut(ctx context.Context, container string, objectName
 		Headers:    extraHeaders,
 		Body:       body,
 		NoResponse: true,
-		ErrorMap:   objectErrorMap,
+		ErrorMap:   objectPutErrorMap,
 		Parameters: parameters,
 	})
 	if err != nil {
