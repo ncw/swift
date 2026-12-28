@@ -1498,6 +1498,22 @@ func TestObject(t *testing.T) {
 	checkTime(t, object.LastModified, -10, 10)
 }
 
+func TestObjectUpdateReplacesMetadata(t *testing.T) {
+	ctx := context.Background()
+	c, rollback := makeConnectionWithObjectHeaders(t)
+	defer rollback()
+
+	want := swift.Metadata{"hello": "updated"}
+	if err := c.ObjectUpdate(ctx, CONTAINER, OBJECT, want.ObjectHeaders()); err != nil {
+		t.Fatal(err)
+	}
+	_, headers, err := c.Object(ctx, CONTAINER, OBJECT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareMaps(t, headers.ObjectMetadata(), want)
+}
+
 func TestObjectUpdate2(t *testing.T) {
 	ctx := context.Background()
 	c, rollback := makeConnectionWithObjectHeaders(t)

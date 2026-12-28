@@ -830,6 +830,13 @@ func (objr objectResource) post(a *action) interface{} {
 	defer objr.object.Unlock()
 
 	obj := objr.object
+	// An object POST replaces all user metadata, including keys omitted
+	// from the request. Keep the other stored headers intact.
+	for key := range obj.meta {
+		if strings.HasPrefix(key, "X-Object-Meta-") {
+			delete(obj.meta, key)
+		}
+	}
 	obj.setMetadata(a, "object")
 	return nil
 }
